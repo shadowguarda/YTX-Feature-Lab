@@ -74,6 +74,7 @@ import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.HighQuality
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -221,6 +222,23 @@ fun VideoContent(
             state.endHoldSpeed()
         }
     }
+    // Video lock: hide every control and stop any gesture that is in progress.
+    val videoLocked = VideoLock.locked
+    LaunchedEffect(videoLocked) {
+        if (videoLocked) {
+            controlsVisible = false
+            burstActive = false
+            state.endScrubDragging()
+            state.endHoldSpeed()
+        }
+    }
+    // An error needs the retry button, and closing the player ends the lock.
+    LaunchedEffect(state.error) {
+        if (state.error != null) VideoLock.unlock()
+    }
+    LaunchedEffect(state.current == null) {
+        if (state.current == null) VideoLock.unlock()
+    }
     val currentInteractive by androidx.compose.runtime.rememberUpdatedState(interactive)
     val currentInactiveTap by androidx.compose.runtime.rememberUpdatedState(onInactiveTap)
     fun toggleControls() { controlsVisible = !controlsVisible; touched() }
@@ -249,7 +267,7 @@ fun VideoContent(
     val scrubbing = state.scrubDragging
     val scrubPreviewMs = state.scrubPreviewMs
     val zoomState = rememberTransformableState { zoomChange, _, _ ->
-        if (interactive && Tweaks.pinchZoom.value) {
+        if (interactive && !VideoLock.locked && Tweaks.pinchZoom.value) {
             state.videoZoom = (state.videoZoom * zoomChange).coerceIn(1f, 4f)
         }
     }
@@ -308,6 +326,12 @@ fun VideoContent(
                 if (!currentInteractive) {
                     waitForUpOrCancellation()
                     currentInactiveTap()
+                    return@awaitEachGesture
+                }
+                if (VideoLock.locked) {
+                    // Video lock: swallow the touch and only show the unlock badge.
+                    waitForUpOrCancellation()
+                    VideoLock.showHint()
                     return@awaitEachGesture
                 }
                 if (state.error != null) {
@@ -504,7 +528,7 @@ fun VideoContent(
             animationSpec = tween(300),
             label = "zoomPillAlpha"
         )
-        if (state.videoZoom > 1.05f && zoomAlpha > 0f) {
+        if (state.videoZoom > 1.05f && zoomAlpha > 0f && !videoLocked) {
             Box(
                 Modifier
                     .align(Alignment.TopCenter)
@@ -548,7 +572,7 @@ fun VideoContent(
                 modifier = Modifier.align(Alignment.TopEnd).padding(top = 12.dp, end = 16.dp).zIndex(20f),
             )
         }
-        if (FrameStep.enabled && !state.isPlaying) {
+        if (FrameStep.enabled && !state.isPlaying && !videoLocked) {
             Row(
                 Modifier.align(Alignment.TopCenter).padding(top = 56.dp).zIndex(20f),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -573,7 +597,7 @@ fun VideoContent(
             return@Box
         }
 
-        val enabled = controlsVisible && interactive
+        val enabled = controlsVisible && interactive && !videoLocked
 
         if (!scrubbing && !controlsVisible && (state.isBuffering || (state.loading && state.details == null))) {
             CircularProgressIndicator(color = Color.White, strokeWidth = 3.dp, modifier = Modifier.align(Alignment.Center).size(36.dp))
@@ -582,17 +606,18 @@ fun VideoContent(
             SkippedNote(state, Modifier.align(Alignment.TopCenter).padding(top = 12.dp).graphicsLayer { alpha = controlsAlpha() })
         }
 
-        if (!scrubbing && !controlsVisible) {
+        if (!scrubbing && !controlsVisible && !videoLocked) {
             state.askSegment?.let { segment ->
                 SkipSegmentPill(segment, enabled = true, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, top = 12.dp, bottom = 40.dp)) {
                     touched(); state.skipSegment(segment)
                 }
             }
         }
-        val chromeAlpha = if (scrubbing) 0f else visibleAlpha * controlsAlpha()
+        val chromeAlpha = if (scrubbing || videoLocked) 0f else visibleAlpha * controlsAlpha()
         if (PlayerEngine.mode == PlayerEngineMode.Style) {
             val qualityText = QualityPreference.height?.let { "${it}p" } ?: "Auto"
             Box(Modifier.fillMaxSize().graphicsLayer { alpha = controlsAlpha() }) {
+                if (!videoLocked) {
                 CuteModernVideoPlayerOverlay(
                     title = state.current?.title.orEmpty(),
                     channelName = state.current?.channel.orEmpty(),
@@ -621,6 +646,7 @@ fun VideoContent(
                     externalControlsVisible = controlsVisible && interactive,
                     chapters = state.details?.chapters.orEmpty(),
                 )
+                }
             }
         } else {
         Box(Modifier.fillMaxSize().graphicsLayer { alpha = chromeAlpha }) {
@@ -784,6 +810,30 @@ fun VideoContent(
 
         }
 
+        // Video lock: a lock button next to the controls, and the badge shown while locked.
+        if (!TvMode.isTv && interactive) {
+            val lockEdge = if (fullscreen) {
+                Modifier.fullscreenControlsHorizontalInsets()
+            } else {
+                Modifier.padding(start = 12.dp)
+            }
+            if (videoLocked) {
+                VideoLockOverlay(
+                    modifier = lockEdge.zIndex(30f),
+                    onUnlocked = { currentView.performHapticFeedback(HapticFeedbackConstants.CONFIRM) },
+                )
+            } else if (controlsVisible && !scrubbing && chromeAlpha > 0.05f) {
+                VideoLockButton(
+                    modifier = lockEdge.graphicsLayer { alpha = chromeAlpha }.zIndex(12f),
+                    onLock = {
+                        VideoLock.lock()
+                        controlsVisible = false
+                        currentView.performHapticFeedback(HapticFeedbackConstants.CONFIRM)
+                    },
+                )
+            }
+        }
+
         val captionText = state.captionText
         if (!scrubbing && captionText != null) {
             val captionLift by animateDpAsState(
@@ -835,7 +885,7 @@ fun VideoContent(
                 positionMs = state.positionMs,
                 bufferedMs = state.bufferedMs,
                 durationMs = state.durationMs,
-                enabled = interactive,
+                enabled = interactive && !videoLocked,
                 active = scrubActive,
                 relativeDrag = true,
                 edgeToEdge = portraitEdgeScrub,
@@ -1035,7 +1085,7 @@ fun FullscreenPlayer(state: PlayerState, onExit: () -> Unit) {
                 state = rememberDraggableState { delta -> drag = (drag + delta).coerceAtLeast(0f) },
                 orientation = Orientation.Vertical,
                 onDragStopped = { velocity ->
-                    if (drag > 120f || velocity > 1400f) onExit()
+                    if (!VideoLock.locked && (drag > 120f || velocity > 1400f)) onExit()
                     drag = 0f
                 },
             )
@@ -1360,6 +1410,19 @@ fun PlayerSettingsSheet(state: PlayerState, backdrop: Backdrop, onDismiss: () ->
                     value = if (state.loopEnabled) "On" else "Off",
                     onClick = { state.toggleLoop() }
                 )
+
+
+                if (!TvMode.isTv) {
+                    PlayerSettingItem(
+                        icon = Icons.Rounded.Lock,
+                        title = "Video lock",
+                        value = "Ignore touches",
+                        onClick = {
+                            onDismiss()
+                            VideoLock.lock()
+                        }
+                    )
+                }
 
 
                 PlayerSettingItem(
