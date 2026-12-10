@@ -112,8 +112,14 @@ class YTXTubeApplication : Application(), ImageLoaderFactory {
     }
 
 
-    override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
-        .crossfade(180)
-        .memoryCache { MemoryCache.Builder(this).maxSizePercent(0.25).build() }
-        .build()
+    // Thumbnails are small and the disk cache backs them up, so a modest memory cache is enough.
+    // RGB_565 halves the memory of every opaque thumbnail; low-RAM phones get a smaller cache.
+    override fun newImageLoader(): ImageLoader {
+        val lowRam = getSystemService(android.app.ActivityManager::class.java)?.isLowRamDevice == true
+        return ImageLoader.Builder(this)
+            .crossfade(180)
+            .allowRgb565(true)
+            .memoryCache { MemoryCache.Builder(this).maxSizePercent(if (lowRam) 0.10 else 0.15).build() }
+            .build()
+    }
 }
