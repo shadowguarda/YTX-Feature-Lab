@@ -27,6 +27,7 @@ import androidx.media3.session.MediaController
 import kotlin.math.min
 import kotlin.math.roundToInt
 import androidx.media3.session.SessionToken
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1148,10 +1149,17 @@ fun rememberPlayerState(): PlayerState {
         }
     }
 
-    LaunchedEffect(state.isPlaying) {
-        while (isActive && state.isPlaying) {
-            state.syncFromPlayer()
-            delay(250)
+    // Poll the player only while it is playing and the app is on screen (picture-in-picture counts,
+    // it stays STARTED). Background audio no longer wakes the CPU four times a second; the player
+    // listener still pushes every real change, and polling resumes with a fresh sync on return.
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    LaunchedEffect(state.isPlaying, lifecycleOwner) {
+        if (!state.isPlaying) return@LaunchedEffect
+        lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (isActive && state.isPlaying) {
+                state.syncFromPlayer()
+                delay(250)
+            }
         }
     }
     return state

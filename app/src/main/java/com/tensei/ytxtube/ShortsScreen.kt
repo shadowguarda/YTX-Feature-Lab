@@ -127,6 +127,7 @@ import coil.compose.AsyncImage
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -405,11 +406,14 @@ fun ShortsScreen(
         exo.addListener(listener)
         onDispose { exo.removeListener(listener) }
     }
-    LaunchedEffect(exo) {
-        while (true) {
-            position = exo.currentPosition.coerceAtLeast(0L)
-            duration = exo.duration.takeIf { it > 0 } ?: 0L
-            delay(200)
+    // Progress polling stops while the app is in the background and picks up again on return.
+    LaunchedEffect(exo, lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+            while (true) {
+                position = exo.currentPosition.coerceAtLeast(0L)
+                duration = exo.duration.takeIf { it > 0 } ?: 0L
+                delay(200)
+            }
         }
     }
 
